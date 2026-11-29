@@ -771,6 +771,47 @@ const spec = {
       },
     },
 
+    // ── MCP & OAuth 2.1 ─────────────────────────────────────────────────
+    "/mcp": {
+      post: {
+        tags: ["MCP"],
+        summary: "Streamable HTTP MCP JSON-RPC endpoint",
+        description: "Handles MCP initialize, tools/list, and tools/call requests authenticated via OAuth 2.1 Bearer token or Pixxel247 API key.",
+        responses: {
+          200: { description: "JSON-RPC response" },
+          401: { description: "Unauthorized (includes RFC 9728 WWW-Authenticate header)" },
+        },
+      },
+    },
+    "/oauth/register": {
+      post: {
+        tags: ["MCP"],
+        summary: "OAuth 2.1 Dynamic Client Registration (RFC 7591)",
+        security: [],
+        responses: { 201: { description: "Registered client metadata" }, 400: { description: "Invalid client metadata" } },
+      },
+    },
+    "/oauth/authorize": {
+      get: {
+        tags: ["MCP"],
+        summary: "Inspect OAuth authorization request & session",
+        responses: { 200: { description: "Session & client info" }, 401: { description: "Not signed in" } },
+      },
+      post: {
+        tags: ["MCP"],
+        summary: "Approve or deny OAuth authorization request",
+        responses: { 200: { description: "Redirect URL with code or error" }, 401: { description: "Not signed in" } },
+      },
+    },
+    "/oauth/token": {
+      post: {
+        tags: ["MCP"],
+        summary: "OAuth 2.1 token exchange (authorization_code with PKCE S256 & refresh_token)",
+        security: [],
+        responses: { 200: { description: "Access and refresh token pair" }, 400: { description: "Invalid grant" } },
+      },
+    },
+
     // ── OpenAPI ─────────────────────────────────────────────────────────
     "/openapi": {
       get: {

@@ -58,7 +58,8 @@ export default function LoginPage() {
           avatar: data.user?.avatar ?? null,
           deviceToken: data.deviceToken ?? existing?.deviceToken ?? null,
         });
-        router.push("/");
+        const cb = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("callbackUrl") : null;
+        router.push(cb && cb.startsWith("/") && !cb.startsWith("//") ? cb : "/");
       } else {
         setError(data.error || "Login failed");
       }
@@ -90,7 +91,8 @@ export default function LoginPage() {
           avatar: data.user?.avatar ?? profile.avatar,
           deviceToken: profile.deviceToken,
         });
-        router.push("/");
+        const cb = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("callbackUrl") : null;
+        router.push(cb && cb.startsWith("/") && !cb.startsWith("//") ? cb : "/");
         return true;
       }
       rememberProfile({ ...profile, deviceToken: null });
