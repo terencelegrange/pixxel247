@@ -30,6 +30,21 @@ export interface ServiceAlertPayload {
   timestamp?: string;
 }
 
+export interface AssetCheckKafkaPayload {
+  serviceName: string;
+  serviceId: number | null;
+  assetName: string;
+  assetId: string;
+  url: string;
+  status: "healthy" | "degraded" | "down" | "unknown";
+  isUp: boolean;
+  statusCode: number | null;
+  responseTimeMs: number | null;
+  message: string | null;
+  error: string | null;
+  timestamp?: string;
+}
+
 export async function sendDiscordNotification(webhookUrl: string, payload: ServiceAlertPayload): Promise<void> {
   const isHealthy = payload.currentStatus === "healthy";
   const isDown = payload.currentStatus === "down";
@@ -128,10 +143,7 @@ export async function sendEmailNotification(
   console.log(`[Email Alert] To: ${config.to} | Service: ${payload.serviceName} | Status: ${payload.currentStatus} | Detail: ${payload.detail}`);
 }
 
-export async function sendKafkaNotification(
-  config: KafkaAlertConfig,
-  payload: ServiceAlertPayload
-): Promise<void> {
+function createKafkaClient(config: KafkaAlertConfig): { kafka: Kafka; topic: string } {
   const brokers = Array.isArray(config.brokers)
     ? config.brokers.map((b) => String(b).trim()).filter(Boolean)
     : String(config.brokers || "")
@@ -162,6 +174,15 @@ export async function sendKafkaNotification(
     retry: { retries: 2 },
     logLevel: logLevel.ERROR,
   });
+
+  return { kafka, topic };
+}
+
+export async function sendKafkaNotification(
+  config: KafkaAlertConfig,
+  payload: ServiceAlertPayload
+): Promise<void> {
+  const { kafka, topic } = createKafkaClient(config);
 
   const time = payload.timestamp || new Date().toISOString();
   const errorSummary =
@@ -201,6 +222,58 @@ export async function sendKafkaNotification(
             event: "service_status_change",
             service: payload.serviceName,
             status: payload.currentStatus,
+          },
+        },
+      ],
+    });
+  } finally {
+    await producer.disconnect().catch(() => {});
+  }
+}
+
+export async function sendKafkaCheckEvent(
+  destination: AlertDestinationRow,
+  payload: AssetCheckKafkaPayload
+): Promise<void> {
+  if (!destination.enabled || destination.type !== "kafka") return;
+  const configJson = decryptSecret(destination.config_encrypted);
+  if (!configJson) throw new Error("Kafka destination config could not be decrypted");
+
+  const config = JSON.parse(configJson) as KafkaAlertConfig;
+  const { kafka, topic } = createKafkaClient(config);
+
+  const time = payload.timestamp || new Date().toISOString();
+  const messagePayload = {
+    event: "asset_check",
+    source: "pixxel247",
+    service: payload.serviceName,
+    serviceId: payload.serviceId,
+    asset: payload.assetName,
+    assetId: payload.assetId,
+    url: payload.url,
+    status: payload.status,
+    isUp: payload.isUp,
+    statusCode: payload.statusCode,
+    responseTimeMs: payload.responseTimeMs,
+    time,
+    error: payload.error,
+    message: payload.message,
+  };
+
+  const producer = kafka.producer();
+  try {
+    await producer.connect();
+    await producer.send({
+      topic,
+      messages: [
+        {
+          key: String(payload.serviceId ?? payload.assetId),
+          value: JSON.stringify(messagePayload),
+          headers: {
+            source: "pixxel247",
+            event: "asset_check",
+            service: payload.serviceName,
+            status: payload.status,
           },
         },
       ],

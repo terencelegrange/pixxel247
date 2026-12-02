@@ -5,10 +5,10 @@ import {
   CHECK_TYPES,
   HTTP_METHODS,
   canEditMonitoring,
-  runMonitorCheck,
   validateHttpUrl,
   type MonitorConfigRow,
 } from "@/lib/monitoring";
+import { recordAssetCheck } from "@/lib/worker";
 import type { McpCallerContext } from "./oauth";
 
 export interface McpToolDefinition {
@@ -573,13 +573,7 @@ export async function executeMcpTool(
         throw new Error(`Asset '${asset.name}' does not have a monitor configured yet.`);
       }
 
-      const result = await runMonitorCheck(configs[0]);
-      const isUp = result.status === "healthy" ? 1 : 0;
-
-      await prisma.$executeRaw`
-        INSERT INTO asset_checks (asset_id, is_up, status, status_code, response_time_ms, message)
-        VALUES (${asset.id}, ${isUp}, ${result.status}, ${result.responseCode}, ${result.responseTimeMs}, ${result.message})
-      `;
+      const result = await recordAssetCheck(asset.id, configs[0]);
 
       return [
         `Live check for **${asset.name}**: **${result.status.toUpperCase()}**`,

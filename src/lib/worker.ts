@@ -1,6 +1,6 @@
 import { prisma } from "./prisma";
 import { MonitorConfigRow, runMonitorCheck } from "./monitoring";
-import { AlertDestinationRow, dispatchAlertToDestination, ServiceAlertPayload } from "./alerts";
+import { AlertDestinationRow, dispatchAlertToDestination, sendKafkaCheckEvent, ServiceAlertPayload } from "./alerts";
 
 interface MonitoredAssetConfig extends MonitorConfigRow {
   asset_name: string;
@@ -14,10 +14,73 @@ const lastServiceStatus = new Map<number, "healthy" | "degraded" | "down">();
 let syncIntervalTimer: NodeJS.Timeout | null = null;
 let isWorkerRunning = false;
 
+async function publishCheckToKafka(params: {
+  assetId: string;
+  url: string;
+  status: "healthy" | "degraded" | "down" | "unknown";
+  isUp: boolean;
+  statusCode: number | null;
+  responseTimeMs: number | null;
+  message: string | null;
+  error: string | null;
+  checkedAt?: string;
+}) {
+  try {
+    const kafkaDestinations = await prisma.$queryRaw<AlertDestinationRow[]>`
+      SELECT id, name, type, config_encrypted, enabled
+      FROM alert_destinations
+      WHERE type = 'kafka' AND enabled = 1
+    `;
+    if (!kafkaDestinations.length) return;
+
+    const [assetRows, serviceRows] = await Promise.all([
+      prisma.$queryRaw<{ name: string }[]>`SELECT name FROM assets WHERE id = ${params.assetId} LIMIT 1`,
+      prisma.$queryRaw<{ id: number; name: string }[]>`
+        SELECT bs.id, bs.name
+        FROM business_service_assets bsa
+        JOIN business_services bs ON bs.id = bsa.service_id
+        WHERE bsa.asset_id = ${params.assetId}
+        ORDER BY bs.id ASC
+      `,
+    ]);
+
+    const assetName = assetRows[0]?.name || params.assetId;
+    const targets = serviceRows.length > 0
+      ? serviceRows.map((s) => ({ serviceId: s.id as number | null, serviceName: s.name }))
+      : [{ serviceId: null as number | null, serviceName: assetName }];
+
+    for (const dest of kafkaDestinations) {
+      for (const target of targets) {
+        try {
+          await sendKafkaCheckEvent(dest, {
+            serviceName: target.serviceName,
+            serviceId: target.serviceId,
+            assetName,
+            assetId: params.assetId,
+            url: params.url,
+            status: params.status,
+            isUp: params.isUp,
+            statusCode: params.statusCode,
+            responseTimeMs: params.responseTimeMs,
+            message: params.message,
+            error: params.error,
+            timestamp: params.checkedAt || new Date().toISOString(),
+          });
+        } catch (err) {
+          console.error(`[worker] Failed to publish check event to Kafka "${dest.name}":`, err);
+        }
+      }
+    }
+  } catch (err) {
+    console.error("[worker] publishCheckToKafka error:", err);
+  }
+}
+
 export async function recordAssetCheck(assetId: string, config: MonitorConfigRow) {
   try {
     const result = await runMonitorCheck(config);
     const isUp = result.status === "healthy";
+    const errorMsg = result.status === "healthy" ? null : result.message || `Status: ${result.status}`;
 
     await prisma.$executeRaw`
       INSERT INTO asset_checks (asset_id, is_up, status, status_code, response_time_ms, message, error, checked_at)
@@ -35,11 +98,25 @@ export async function recordAssetCheck(assetId: string, config: MonitorConfigRow
 
     lastAssetStatus.set(assetId, result.status);
 
+    // Publish every ping/check to enabled Kafka destinations for uptime reporting
+    await publishCheckToKafka({
+      assetId,
+      url: config.url,
+      status: result.status,
+      isUp,
+      statusCode: result.responseCode,
+      responseTimeMs: result.responseTimeMs,
+      message: result.message || null,
+      error: errorMsg,
+      checkedAt: result.checkedAt,
+    });
+
     // Evaluate affected business services
     await evaluateAffectedServices(assetId);
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Check execution error";
+    const checkedAt = new Date().toISOString();
     await prisma.$executeRaw`
       INSERT INTO asset_checks (asset_id, is_up, status, status_code, response_time_ms, message, error, checked_at)
       VALUES (
@@ -54,8 +131,21 @@ export async function recordAssetCheck(assetId: string, config: MonitorConfigRow
       )
     `;
     lastAssetStatus.set(assetId, "down");
+
+    await publishCheckToKafka({
+      assetId,
+      url: config.url,
+      status: "down",
+      isUp: false,
+      statusCode: null,
+      responseTimeMs: 0,
+      message,
+      error: message,
+      checkedAt,
+    });
+
     await evaluateAffectedServices(assetId);
-    return { status: "down" as const, message, responseCode: null, responseTimeMs: 0, checkedAt: new Date().toISOString() };
+    return { status: "down" as const, message, responseCode: null, responseTimeMs: 0, checkedAt };
   }
 }
 
