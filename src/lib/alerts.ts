@@ -1,11 +1,22 @@
+import { Kafka, logLevel, type SASLOptions } from "kafkajs";
 import { decryptSecret } from "./monitoring";
 
 export interface AlertDestinationRow {
   id: number;
   name: string;
-  type: "discord" | "email" | "webhook" | "slack" | string;
+  type: "discord" | "email" | "webhook" | "slack" | "kafka" | string;
   config_encrypted: string;
   enabled: boolean | number;
+}
+
+export interface KafkaAlertConfig {
+  brokers: string[] | string;
+  topic: string;
+  client_id?: string;
+  ssl?: boolean;
+  sasl_mechanism?: "" | "plain" | "scram-sha-256" | "scram-sha-512";
+  sasl_username?: string;
+  sasl_password?: string;
 }
 
 export interface ServiceAlertPayload {
@@ -117,6 +128,88 @@ export async function sendEmailNotification(
   console.log(`[Email Alert] To: ${config.to} | Service: ${payload.serviceName} | Status: ${payload.currentStatus} | Detail: ${payload.detail}`);
 }
 
+export async function sendKafkaNotification(
+  config: KafkaAlertConfig,
+  payload: ServiceAlertPayload
+): Promise<void> {
+  const brokers = Array.isArray(config.brokers)
+    ? config.brokers.map((b) => String(b).trim()).filter(Boolean)
+    : String(config.brokers || "")
+        .split(",")
+        .map((b) => b.trim())
+        .filter(Boolean);
+
+  const topic = String(config.topic || "").trim();
+  if (brokers.length === 0) throw new Error("Kafka broker list is required");
+  if (!topic) throw new Error("Kafka topic is required");
+
+  let sasl: SASLOptions | undefined;
+  if (config.sasl_mechanism && ["plain", "scram-sha-256", "scram-sha-512"].includes(config.sasl_mechanism)) {
+    sasl = {
+      mechanism: config.sasl_mechanism as "plain" | "scram-sha-256" | "scram-sha-512",
+      username: String(config.sasl_username || ""),
+      password: String(config.sasl_password || ""),
+    };
+  }
+
+  const kafka = new Kafka({
+    clientId: String(config.client_id || "pixxel247").trim() || "pixxel247",
+    brokers,
+    ssl: Boolean(config.ssl),
+    sasl,
+    connectionTimeout: 5000,
+    requestTimeout: 10000,
+    retry: { retries: 2 },
+    logLevel: logLevel.ERROR,
+  });
+
+  const time = payload.timestamp || new Date().toISOString();
+  const errorSummary =
+    payload.currentStatus === "healthy"
+      ? null
+      : payload.failedAssets && payload.failedAssets.length > 0
+      ? payload.failedAssets
+          .map((a) => `${a.name}: ${a.message}${a.responseCode ? ` (HTTP ${a.responseCode})` : ""}`)
+          .join("; ")
+      : payload.detail || `Service is ${payload.currentStatus}`;
+
+  const messagePayload = {
+    event: "service_status_change",
+    source: "pixxel247",
+    service: payload.serviceName,
+    serviceId: payload.serviceId,
+    status: payload.currentStatus,
+    previousStatus: payload.previousStatus ?? null,
+    time,
+    error: errorSummary,
+    detail: payload.detail,
+    failedAssets: payload.failedAssets ?? [],
+    totalAssets: payload.totalAssets ?? null,
+  };
+
+  const producer = kafka.producer();
+  try {
+    await producer.connect();
+    await producer.send({
+      topic,
+      messages: [
+        {
+          key: String(payload.serviceId || payload.serviceName),
+          value: JSON.stringify(messagePayload),
+          headers: {
+            source: "pixxel247",
+            event: "service_status_change",
+            service: payload.serviceName,
+            status: payload.currentStatus,
+          },
+        },
+      ],
+    });
+  } finally {
+    await producer.disconnect().catch(() => {});
+  }
+}
+
 export async function dispatchAlertToDestination(
   destination: AlertDestinationRow,
   payload: ServiceAlertPayload
@@ -146,6 +239,10 @@ export async function dispatchAlertToDestination(
     case "email":
       if (!config.to) throw new Error("Email recipient address is missing");
       await sendEmailNotification(config, payload);
+      break;
+
+    case "kafka":
+      await sendKafkaNotification(config, payload);
       break;
 
     default:

@@ -9,6 +9,8 @@ services:
     # This is a single-container app. Reuse Docker's built-in bridge instead of
     # consuming another user-defined subnet on the shared Proxmox host.
     network_mode: bridge
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     dns:
       - 8.8.8.8
       - 1.1.1.1

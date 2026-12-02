@@ -47,11 +47,22 @@ export async function POST(req: NextRequest) {
     const config = body.config;
 
     if (!name) throw new Error("Destination name is required");
-    if (!["discord", "email", "webhook", "slack"].includes(type)) {
-      throw new Error("Supported types are 'discord', 'email', 'webhook', 'slack'");
+    if (!["discord", "email", "webhook", "slack", "kafka"].includes(type)) {
+      throw new Error("Supported types are 'discord', 'email', 'webhook', 'slack', 'kafka'");
     }
     if (!config || typeof config !== "object") {
       throw new Error("Configuration object is required");
+    }
+    if (type === "kafka") {
+      const brokers = Array.isArray(config.brokers)
+        ? config.brokers.map((b: unknown) => String(b).trim()).filter(Boolean)
+        : String(config.brokers || "")
+            .split(",")
+            .map((b) => b.trim())
+            .filter(Boolean);
+      const topic = String(config.topic || "").trim();
+      if (brokers.length === 0) throw new Error("At least one Kafka broker (host:port) is required");
+      if (!topic) throw new Error("Kafka topic is required");
     }
 
     const configEncrypted = encryptSecret(JSON.stringify(config));

@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+type AlertChannelType = "discord" | "email" | "webhook" | "slack" | "kafka";
+type KafkaSaslMechanism = "" | "plain" | "scram-sha-256" | "scram-sha-512";
+
 interface AlertDestination {
   id: number;
   name: string;
-  type: "discord" | "email" | "webhook" | "slack";
+  type: AlertChannelType;
   enabled: boolean;
   created_at: string;
 }
@@ -19,11 +22,18 @@ export default function AlertDestinationsPage() {
 
   // Form states
   const [name, setName] = useState("");
-  const [type, setType] = useState<"discord" | "email" | "webhook" | "slack">("discord");
+  const [type, setType] = useState<AlertChannelType>("discord");
   const [webhookUrl, setWebhookUrl] = useState("");
   const [emailTo, setEmailTo] = useState("");
   const [emailRelayUrl, setEmailRelayUrl] = useState("");
   const [customHeaders, setCustomHeaders] = useState("");
+  const [kafkaBrokers, setKafkaBrokers] = useState("");
+  const [kafkaTopic, setKafkaTopic] = useState("");
+  const [kafkaClientId, setKafkaClientId] = useState("pixxel247");
+  const [kafkaSsl, setKafkaSsl] = useState(false);
+  const [kafkaSaslMechanism, setKafkaSaslMechanism] = useState<KafkaSaslMechanism>("");
+  const [kafkaSaslUsername, setKafkaSaslUsername] = useState("");
+  const [kafkaSaslPassword, setKafkaSaslPassword] = useState("");
   const [enabled, setEnabled] = useState(true);
 
   const [saving, setSaving] = useState(false);
@@ -60,6 +70,13 @@ export default function AlertDestinationsPage() {
     setEmailTo("");
     setEmailRelayUrl("");
     setCustomHeaders("");
+    setKafkaBrokers("");
+    setKafkaTopic("");
+    setKafkaClientId("pixxel247");
+    setKafkaSsl(false);
+    setKafkaSaslMechanism("");
+    setKafkaSaslUsername("");
+    setKafkaSaslPassword("");
     setEnabled(true);
     setMessage(null);
   }
@@ -84,6 +101,14 @@ export default function AlertDestinationsPage() {
       } else if (data.destination.type === "webhook") {
         setWebhookUrl(cfg.url || "");
         setCustomHeaders(cfg.headers ? JSON.stringify(cfg.headers, null, 2) : "");
+      } else if (data.destination.type === "kafka") {
+        setKafkaBrokers(Array.isArray(cfg.brokers) ? cfg.brokers.join(", ") : cfg.brokers || "");
+        setKafkaTopic(cfg.topic || "");
+        setKafkaClientId(cfg.client_id || "pixxel247");
+        setKafkaSsl(Boolean(cfg.ssl));
+        setKafkaSaslMechanism(cfg.sasl_mechanism || "");
+        setKafkaSaslUsername(cfg.sasl_username || "");
+        setKafkaSaslPassword(cfg.sasl_password || "");
       }
 
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -113,6 +138,24 @@ export default function AlertDestinationsPage() {
         }
       }
       config = { url: webhookUrl, headers };
+    } else if (type === "kafka") {
+      const brokers = kafkaBrokers
+        .split(",")
+        .map((b) => b.trim())
+        .filter(Boolean);
+      if (brokers.length === 0) {
+        setSaving(false);
+        return setMessage({ type: "error", text: "At least one Kafka broker (host:port) is required" });
+      }
+      config = {
+        brokers,
+        topic: kafkaTopic.trim(),
+        client_id: kafkaClientId.trim() || "pixxel247",
+        ssl: kafkaSsl,
+        sasl_mechanism: kafkaSaslMechanism || undefined,
+        sasl_username: kafkaSaslMechanism ? kafkaSaslUsername.trim() : undefined,
+        sasl_password: kafkaSaslMechanism ? kafkaSaslPassword : undefined,
+      };
     }
 
     try {
@@ -180,7 +223,7 @@ export default function AlertDestinationsPage() {
         </div>
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Service Status Alerts</h1>
         <p className="text-sm text-gray-500 dark:text-slate-400 mt-1">
-          Configure notification channels (Discord, Email, Webhook, Slack) where service outage and recovery alerts are routed.
+          Configure notification channels (Discord, Email, Webhook, Slack, Kafka) where service outage and recovery alerts are routed.
         </p>
       </div>
 
@@ -232,6 +275,7 @@ export default function AlertDestinationsPage() {
                 <option value="email">Email</option>
                 <option value="slack">Slack Webhook</option>
                 <option value="webhook">Generic HTTP Webhook</option>
+                <option value="kafka">Apache Kafka</option>
               </select>
             </div>
           </div>
@@ -288,6 +332,120 @@ export default function AlertDestinationsPage() {
                 placeholder='{"Authorization": "Bearer secret-token"}'
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
+            </div>
+          )}
+
+          {type === "kafka" && (
+            <div className="space-y-4">
+              <div className="grid md:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="kafka-brokers" className="block text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
+                    Kafka Brokers (comma-separated)
+                  </label>
+                  <input
+                    id="kafka-brokers"
+                    required
+                    value={kafkaBrokers}
+                    onChange={(e) => setKafkaBrokers(e.target.value)}
+                    placeholder="192.168.100.228:9092"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="kafka-topic" className="block text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
+                    Topic
+                  </label>
+                  <input
+                    id="kafka-topic"
+                    required
+                    value={kafkaTopic}
+                    onChange={(e) => setKafkaTopic(e.target.value)}
+                    placeholder="pixxel247-alerts"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid md:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="kafka-client-id" className="block text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
+                    Client ID (optional)
+                  </label>
+                  <input
+                    id="kafka-client-id"
+                    value={kafkaClientId}
+                    onChange={(e) => setKafkaClientId(e.target.value)}
+                    placeholder="pixxel247"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="kafka-sasl" className="block text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
+                    SASL Authentication
+                  </label>
+                  <select
+                    id="kafka-sasl"
+                    value={kafkaSaslMechanism}
+                    onChange={(e) => setKafkaSaslMechanism(e.target.value as KafkaSaslMechanism)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="">None (Unauthenticated)</option>
+                    <option value="plain">PLAIN</option>
+                    <option value="scram-sha-256">SCRAM-SHA-256</option>
+                    <option value="scram-sha-512">SCRAM-SHA-512</option>
+                  </select>
+                </div>
+              </div>
+
+              {kafkaSaslMechanism && (
+                <div className="grid md:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="kafka-user" className="block text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
+                      SASL Username
+                    </label>
+                    <input
+                      id="kafka-user"
+                      required
+                      value={kafkaSaslUsername}
+                      onChange={(e) => setKafkaSaslUsername(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="kafka-pass" className="block text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
+                      SASL Password
+                    </label>
+                    <input
+                      id="kafka-pass"
+                      type="password"
+                      required
+                      value={kafkaSaslPassword}
+                      onChange={(e) => setKafkaSaslPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="kafka-ssl"
+                  checked={kafkaSsl}
+                  onChange={(e) => setKafkaSsl(e.target.checked)}
+                  className="rounded text-emerald-600 focus:ring-emerald-500"
+                />
+                <label htmlFor="kafka-ssl" className="text-sm text-gray-700 dark:text-slate-300">
+                  Enable TLS / SSL
+                </label>
+              </div>
+
+              <div className="rounded-xl bg-gray-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700 p-3 text-xs text-gray-500 dark:text-slate-400">
+                <span className="font-semibold text-gray-700 dark:text-slate-300 block mb-1">JSON Message Payload</span>
+                <code className="block font-mono text-[11px] whitespace-pre-wrap">
+                  {`{"event":"service_status_change","source":"pixxel247","service":"...","status":"down","time":"ISO-8601","error":"...","detail":"...","failedAssets":[...]}`}
+                </code>
+              </div>
             </div>
           )}
 

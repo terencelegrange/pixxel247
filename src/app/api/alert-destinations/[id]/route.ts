@@ -67,6 +67,21 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     const type = body.type !== undefined ? String(body.type).trim().toLowerCase() : undefined;
     const enabled = body.enabled !== undefined ? (body.enabled ? 1 : 0) : undefined;
 
+    if (type !== undefined && !["discord", "email", "webhook", "slack", "kafka"].includes(type)) {
+      throw new Error("Supported types are 'discord', 'email', 'webhook', 'slack', 'kafka'");
+    }
+    if (type === "kafka" && body.config && typeof body.config === "object") {
+      const brokers = Array.isArray(body.config.brokers)
+        ? body.config.brokers.map((b: unknown) => String(b).trim()).filter(Boolean)
+        : String(body.config.brokers || "")
+            .split(",")
+            .map((b: string) => b.trim())
+            .filter(Boolean);
+      const topic = String(body.config.topic || "").trim();
+      if (brokers.length === 0) throw new Error("At least one Kafka broker (host:port) is required");
+      if (!topic) throw new Error("Kafka topic is required");
+    }
+
     let configEncrypted: string | undefined;
     if (body.config && typeof body.config === "object") {
       configEncrypted = encryptSecret(JSON.stringify(body.config));
